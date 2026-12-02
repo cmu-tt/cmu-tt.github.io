@@ -14,6 +14,7 @@ import { useMainStore } from "@/store";
 import { useShortcuts } from "@/store/shortcuts";
 import { useMagic } from "@/store/magic";
 import { useNotifications } from "@/store/notifications";
+import { listenForInboxPush } from "@/firebase/push";
 
 // Typescript Things
 declare global {
@@ -88,13 +89,6 @@ watch(
   },
   { deep: true }
 );
-// when window.localStorage. _teacher_mode changes, reload
-window.addEventListener("storage", (e) => {
-  if (e.key === `${process.env.VUE_APP_BRAND_NAME_SHORT}_teacher_mode`) {
-    _status.log("🏫 Detected teacher mode change, reloading");
-    window.location.reload();
-  }
-});
 // setup connectin listeners
 _status.log("🛜 Started " + (window?.navigator?.onLine ? "online" : "offline"));
 if (!window?.navigator?.onLine) {
@@ -108,6 +102,7 @@ window.addEventListener("online", () => {
   new Toast("You're back online!", "default", 3500, require("@/assets/img/general/toast/connection-success.svg"));
   _status.log("🛜 Connection restored");
 });
+listenForInboxPush();
 
 // styles
 import "@/assets/style/main.css";
@@ -134,7 +129,34 @@ $(document.body).on("click", ".gohome", function () {
 });
 
 // page change
-import { removePopup } from "@svonk/util";
+import { removePopup, SuccessToast, ErrorToast } from "@svonk/util";
+import { consumeDriveOAuthReturnPath, dispatchDriveStatusChanged } from "@/common/workspace";
+
+function handleDriveOAuthReturn(to: { query: Record<string, unknown>; path: string; hash?: string }) {
+  const drive = typeof to.query.drive === "string" ? to.query.drive : "";
+  if (!drive) return;
+
+  const driveError = typeof to.query.drive_error === "string" ? to.query.drive_error : "";
+  const returnPath = consumeDriveOAuthReturnPath();
+
+  if (drive === "connected") {
+    new SuccessToast("Google Drive connected", 2000);
+    dispatchDriveStatusChanged();
+  } else if (drive === "error") {
+    new ErrorToast("Couldn't connect Google Drive", driveError || undefined, 2500);
+  }
+
+  const nextQuery = { ...to.query } as Record<string, string | string[] | null | undefined>;
+  delete nextQuery.drive;
+  delete nextQuery.drive_error;
+
+  if (returnPath) {
+    router.replace(returnPath);
+  } else {
+    router.replace({ path: to.path, query: nextQuery, hash: to.hash || undefined });
+  }
+}
+
 router.afterEach((to: any) => {
   if (to.meta && to.meta.page_title) {
     document.title = `${process.env.VUE_APP_BRAND_NAME_LONG} | ` + to.meta.page_title;
@@ -161,9 +183,11 @@ router.afterEach((to: any) => {
   style.setProperty("--theme-color-text-dark", text_dark);
   style.setProperty("--theme-color-hover", text_light + "33");
   style.setProperty("--theme-color-hover-dark", text_dark + "33");
+
+  handleDriveOAuthReturn(to);
 });
 
-// router guard
+// router guard — requiresTeacher: role teacher|admin; requiresAdmin: role admin (via store getters)
 router.beforeEach((to) => {
   const store = useMainStore();
   if (to.meta && to.meta.requiresAuth && store && !store.user) {

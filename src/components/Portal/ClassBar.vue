@@ -9,7 +9,7 @@
       :ref="class_obj.ref"
       :href="'/view/' + clean_ref(class_obj.ref)"
       v-for="class_obj of classes"
-      :draggable="$store.is_teacher && class_obj.email == $store.user.email && $route.name != 'study'"
+      :draggable="$store.can_manage_class(class_obj) && $route.name != 'study'"
       @dragstart="
         $emit('dragclass', class_obj);
         // $emit('clear_filters');
@@ -38,16 +38,15 @@
         {{ $store.class_text(class_obj) }}
       </div>
       <div v-else class="class_character">
-        <span v-if="class_obj.period" class="class_character__period">{{ class_obj.period }}</span>
-        <span v-else class="class_character__letter">{{ class_obj.name[0] }}</span>
+        <span class="class_character__letter">{{ classSquareGlyph(class_obj) }}</span>
       </div>
       <!-- action icon -->
       <div
         class="class_swatch"
         :_email="class_obj.email"
-        :title="$store.is_teacher && class_obj.email == $store.user.email ? 'Edit Class' : 'Leave Class'"
+        :title="$store.can_manage_class(class_obj) ? 'Edit Class' : 'Leave Class'"
         @click="
-          if ($store.is_teacher && class_obj.email == $store.user.email) {
+          if ($store.can_manage_class(class_obj)) {
             edit_class(class_obj);
           } else {
             leave_class(class_obj);
@@ -56,7 +55,7 @@
           $event.stopPropagation();
         "
       >
-        <div v-if="!$store.is_teacher || class_obj.email != $store.user.email" class="class_swatch__icon class_swatch_remove__icon"></div>
+        <div v-if="!$store.can_manage_class(class_obj)" class="class_swatch__icon class_swatch_remove__icon"></div>
         <div v-else class="class_swatch__icon class_swatch_edit__icon"></div>
       </div>
     </a>
@@ -76,6 +75,8 @@
 </template>
 
 <script>
+import { classSquareGlyph } from "@/common/grapheme";
+
 export default {
   props: {
     filtered_classes: {
@@ -102,10 +103,22 @@ export default {
   },
   emits: ["toggle_filtered_class", "clear_filters", "dragclass", "set_filtered_classes"],
   methods: {
+    classSquareGlyph,
     clean_ref(ref) {
-      let [_email, _id] = ref.split("/");
-      _email = _email.split("@")[0];
-      return [_email, _id].join("~");
+      if (!ref) return "";
+      // Prefer short classId when known (email/classId or local~classId → classId)
+      const parts = String(ref).split(/[~/]/).filter(Boolean);
+      if (parts.length >= 2) {
+        // last-but-one for tasks (email/classId/taskId), else classId
+        if (parts.length >= 3) return parts[parts.length - 2];
+        // email/classId or local~classId → classId; classId~taskId left to path_to_ref callers
+        if (parts[0].includes("@") || parts.length === 2) {
+          // If first looks like email/local and second is class → return classId
+          // Ambiguous classId~taskId: ClassBar only passes class refs
+          return parts[1];
+        }
+      }
+      return parts[0] || ref;
     },
     leave_class(class_obj) {
       this.$router.push({

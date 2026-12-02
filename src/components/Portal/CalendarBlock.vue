@@ -102,7 +102,7 @@
               :is_note="task.type === 'note'"
               :key="task.name"
               :title="task.name"
-              :draggable="task && $store.is_teacher && $store.user && task.ref.split('/')[0] == $store.active_doc.email && $route.name != 'study'"
+              :draggable="can_manage_task(task) && $route.name != 'study'"
               @dragstart="
                 drag = {
                   task: task,
@@ -118,13 +118,13 @@
               @click="
                 $event.preventDefault();
                 if ($event.ctrlKey || $event.metaKey) {
-                  if (task.type != 'note') $store.set_finished(!$store.finished_tasks.includes(task.ref), task.ref);
+                  if (task.type != 'note') $store.set_finished(!$store.is_task_completed(task.ref), task.ref);
                 } else {
                   $emit('taskclick', task);
                 }
               "
             >
-              <div class="calendar_day_task_editable" v-if="task && $store.is_teacher && $store.user && task.ref.split('/')[0] == $store.active_doc.email">
+              <div class="calendar_day_task_editable" v-if="can_manage_task(task)">
                 <span class="task_icon task_edit__icon" :class="{ loading_bg: drag.load }"></span>
               </div>
               <span v-if="task.type === 'note'">
@@ -357,12 +357,12 @@ export default {
       return day1.getDate() === day2.getDate() && day1.getMonth() === day2.getMonth() && day1.getFullYear() === day2.getFullYear();
     },
     is_completed(task) {
-      return this.$store.finished_tasks?.includes(task.ref);
+      return this.$store.is_task_completed(task.ref);
     },
     get_day_tasks(day) {
       return this.tasks
         .filter((task) => {
-          if (this.$store?.account_doc?.prefs?.hide_finished && this.is_completed(task)) return false;
+          if (this.$store?.active_doc?.prefs?.hide_finished && this.is_completed(task)) return false;
           const task_date = compatDateObj(task.date);
           return this.day_matches(task_date, day) && (!this.filtered_classes.length || this.filtered_classes.includes(task.class_id));
         })
@@ -372,7 +372,7 @@ export default {
           if (!this.is_completed(a) && this.is_completed(b)) return -1;
           // prioritize/deprioritize notes based on user settings
           if (a.type != b.type) {
-            let prioritize_notes = !this.$store?.account_doc?.prefs?.derank_notes;
+            let prioritize_notes = !this.$store?.active_doc?.prefs?.derank_notes;
             if (prioritize_notes && a.type == "note") return -1;
             if (prioritize_notes && b.type == "note") return 1;
             if (a.type == "note" && b.type != "note") return 1;
@@ -408,6 +408,22 @@ export default {
       let [_email, _id, task_id] = ref.split("/");
       _email = _email.split("@")[0];
       return [_email, _id, task_id].join("~");
+    },
+    task_class_obj(task) {
+      if (task?._class) return task._class;
+      const classId = task?.class_id;
+      if (!classId || !this.$store.classes) return null;
+      return (
+        this.$store.classes.find(
+          (c) =>
+            c.id === classId ||
+            c._class_id === classId ||
+            (typeof c.id === "string" && c.id.endsWith("/" + classId))
+        ) || null
+      );
+    },
+    can_manage_task(task) {
+      return !!(task && this.$store.user && this.$store.can_manage_class(this.task_class_obj(task)));
     },
   },
   computed: {
@@ -477,12 +493,12 @@ export default {
         if (a.length != b.length && this.is_ready) {
           this.$status.log("📦 Classes array length changed, calendar updating tasks");
           this.$store
-            .fetch_classes()
+            .hydrate_from_board_or_fallback()
             .then(() => {
               this.run_get_tasks();
             })
             .catch((err) => {
-              this.$status.error("🔥 Couldn't fetch classes", err);
+              this.$status.error("🔥 Couldn't hydrate classes", err);
             });
         }
       },

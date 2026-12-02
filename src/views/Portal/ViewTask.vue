@@ -12,23 +12,18 @@
             <span class="styled_line__label">Class:</span>
             <span class="styled_line__separator"></span>
             <span class="styled_line__value">
-              <a
-                class="class_name button_pointer_text"
-                :href="`/view/${task._class.ref}`"
+              <ClassNameChip
+                :class-obj="task._class"
+                :href="`/view/${class_share_ref}`"
                 @click="
                   $event.preventDefault();
                   $router.push({
                     name: 'viewclass',
-                    params: { ref: task._class.ref },
+                    params: { ref: class_share_ref },
                     query: $route.query,
                   });
                 "
-                :style="{
-                  '--color-class': task._class.color,
-                  '--color-class-alt': task._class.color + '2d',
-                }"
-                >{{ $store.class_text(task._class) }}</a
-              >
+              />
             </span>
           </div>
           <div class="styled_obj" v-if="task.type != 'note'">
@@ -71,6 +66,20 @@
             <span class="styled_line__separator"></span>
             <span class="styled_line__value md md_contents" v-html="note || 'None Yet'"></span>
           </div>
+
+          <TaskWorkspace
+            v-if="$store.user && task && task.type != 'note' && taskPath"
+            :task-path="taskPath"
+            :class-id="task.class_id || task._class?._class_id"
+            :task-type="task.type || 'task'"
+            :is-teacher-mode="showTeacherWorkspace"
+            :initial-workspace-id="task.workspace_id || taskState?.workspace_id"
+            :linkable-workspaces="linkableWorkspaces"
+            @workspace-changed="onWorkspaceChanged"
+          />
+        </div>
+        <div class="overlay_contents_text" v-if="task.archived">
+          This {{ task.type || "task" }} is archived and hidden from the calendar.
         </div>
         <div class="overlay_contents_text">
           Information is provided by teachers and volunteer students, and may not always be correct
@@ -96,15 +105,26 @@
       <button
         class="edit_action primary_styled"
         v-if="
-          $route.name == 'viewtask' &&
-          $store.is_teacher &&
-          $store.user &&
+          ($route.name == 'viewtask' || $route.name == 'publicviewtask') &&
+          can_manage_task &&
           task &&
-          task.ref.split('/')[0] == $store.active_doc.email.replace($store.ORG_DOMAIN, '')
+          !task.archived
         "
         @click="edit_task"
       >
         Edit
+      </button>
+      <button
+        class="edit_action primary_styled"
+        v-if="
+          ($route.name == 'viewtask' || $route.name == 'publicviewtask') &&
+          can_manage_task &&
+          task &&
+          task.archived
+        "
+        @click="unarchive_task"
+      >
+        Unarchive
       </button>
       <button class="share_action" @click="share_task" :disabled="!ready">Share</button>
     </div>
@@ -120,8 +140,12 @@
  * @emits {Function} close - An event emitted when the modal is closed.
  */
 
-import { WarningToast, ErrorToast, SuccessToast } from "@svonk/util";
+import { WarningToast, ErrorToast } from "@svonk/util";
 import { compatDateObj } from "@/common";
+import { shareUrl } from "@/common/share";
+import ClassNameChip from "@/components/Portal/ClassNameChip.vue";
+import TaskWorkspace from "@/components/Portal/TaskWorkspace.vue";
+import { linkableWorkspaceLabel } from "@/common/workspace";
 import smoothReflow from "vue-smooth-reflow";
 import showdown from "showdown";
 import "@/assets/style/markdown.css";
@@ -129,6 +153,7 @@ let converter = new showdown.Converter();
 export default {
   name: "ViewTaskView",
   emits: ["close", "notes"],
+  components: { ClassNameChip, TaskWorkspace },
   mixins: [smoothReflow],
   data() {
     return {
@@ -162,9 +187,87 @@ export default {
       const note = this.$store.note_for(ref);
       return note && converter.makeHtml(note);
     },
+    share_ref() {
+      return this.task?._share_ref || this.$route.params.ref;
+    },
+    class_share_ref() {
+      return this.task?._class?._share_ref || this.task?._class?.ref || this.$route.params.ref;
+    },
+    task_class_obj() {
+      if (this.task?._class) return this.task._class;
+      const classId = this.task?.class_id;
+      if (!classId || !this.$store.classes) return null;
+      return (
+        this.$store.classes.find(
+          (c) =>
+            c.id === classId ||
+            c._class_id === classId ||
+            (typeof c.id === "string" && c.id.endsWith("/" + classId))
+        ) || null
+      );
+    },
+    can_manage_task() {
+      return !!(this.$store.user && this.$store.can_manage_class(this.task_class_obj));
+    },
+    taskPath() {
+      const ref = this.task?.ref || this.$route?.params?.ref;
+      if (!ref) return null;
+      return this.$store.ref_to_path(ref) || String(ref).replace(/~/g, "/");
+    },
+    taskState() {
+      const ref = this.$route?.params?.ref || this.task?.ref;
+      return ref ? this.$store.task_state_for(ref) : null;
+    },
+    showTeacherWorkspace() {
+      return this.can_manage_task && this.$store.is_teacher;
+    },
+    linkableWorkspaces() {
+      const seen = new Set();
+      const currentWorkspaceId = this.task?.workspace_id || this.taskState?.workspace_id || null;
+      const currentPath = this.taskPath;
+      const options = [];
+
+      const addOption = (workspaceId, taskName, className) => {
+        if (!workspaceId || seen.has(workspaceId)) return;
+        if (currentWorkspaceId && workspaceId === currentWorkspaceId) return;
+        seen.add(workspaceId);
+        options.push({
+          workspace_id: workspaceId,
+          task_name: taskName || "Task",
+          class_name: className || "",
+          label: linkableWorkspaceLabel({ task_name: taskName || "Task", class_name: className }),
+        });
+      };
+
+      for (const boardTask of this.$store.tasks || []) {
+        const workspaceId = boardTask.workspace_id;
+        if (!workspaceId) continue;
+        const taskPath = boardTask.ref
+          ? this.$store.ref_to_path(boardTask.ref) || String(boardTask.ref).replace(/~/g, "/")
+          : null;
+        if (taskPath && currentPath && taskPath === currentPath) continue;
+        addOption(workspaceId, boardTask.name, boardTask.class_name);
+      }
+
+      for (const state of Object.values(this.$store.task_states || {})) {
+        if (!state?.workspace_id) continue;
+        const taskPath = state.path || (state.ref ? this.$store.ref_to_path(state.ref) : null);
+        if (taskPath && currentPath && taskPath === currentPath) continue;
+        const boardTask = (this.$store.tasks || []).find(
+          (task) => task.ref === state.ref || task.ref === state.path
+        );
+        addOption(
+          state.workspace_id,
+          boardTask?.name || "Task",
+          boardTask?.class_name || (this.task_class_obj ? this.$store.class_text(this.task_class_obj) : "")
+        );
+      }
+
+      return options;
+    },
   },
   mounted() {
-    if (this.$route.name == "viewtask") {
+    if (this.$route.name == "viewtask" || this.$route.name == "publicviewtask") {
       this.$smoothReflow({
         el: this.$refs.contents,
         hideOverflow: true,
@@ -181,44 +284,66 @@ export default {
     /** Shares the task link with the native share function, or to the clipboard if sharing is not supported */
     async share_task() {
       let url = new URL(
-        `https://${this.$env.VUE_APP_BRAND_DOMAIN__VIEWTASK}/` + this.$route.params.ref
+        `https://${this.$env.VUE_APP_BRAND_DOMAIN__VIEWTASK}/` + this.share_ref
       );
-      if (navigator.share) {
-        navigator
-          .share({
-            title: this.task.name,
-            text: this.task.description,
-            url: url.href,
-          })
-          .then(() => new SuccessToast("Opened share dialog", 1000))
-          .catch((err) => this.$status.error("Error sharing", err));
-      } else if (navigator.clipboard) {
-        navigator.clipboard.writeText(url.href);
-        new WarningToast("Sharing not supported, copied link to clipboard", 2000);
-      } else {
-        new WarningToast("Sharing and copying not supported, sorry", 2000);
-      }
+      return shareUrl({
+        title: this.task.name,
+        text: this.task.description,
+        url: url.href,
+        status: this.$status,
+        shareErrorMessage: "Error sharing",
+      });
     },
     edit_task() {
       this.$router.push({
         name: "edit",
         params: {
-          ref: this.$route?.params?.ref,
+          ref: this.share_ref,
         },
         query: this.$route.query,
       });
     },
+    unarchive_task() {
+      this.$router.push({
+        name: "unarchive",
+        params: {
+          type: this.task.type,
+          ref: this.share_ref,
+        },
+        query: {
+          title: this.task.type === "note" ? this.task.description : this.task.name,
+          ...this.$route.query,
+        },
+      });
+    },
     notes_task() {
-      if (this.$route.name == "viewtask") {
+      if (this.$route.name == "viewtask" || this.$route.name == "publicviewtask") {
         this.$router.push({
           name: "notes",
           params: {
-            ref: this.$route?.params?.ref,
+            ref: this.share_ref,
           },
           query: this.$route.query,
         });
       } else {
         this.$emit("notes", this.task);
+      }
+    },
+    onWorkspaceChanged(workspaceId) {
+      if (!this.task) return;
+      this.task = { ...this.task, workspace_id: workspaceId };
+      const ref = this.task.ref || this.$route?.params?.ref;
+      if (ref && workspaceId) {
+        const path = this.$store.ref_to_path(ref) || String(ref).replace(/~/g, "/");
+        this.$store.apply_task_state({
+          ref,
+          path,
+          completed: this.$store.is_task_completed(ref),
+          completed_at: this.taskState?.completed_at ?? null,
+          note: this.$store.note_for(ref),
+          note_updated_at: this.taskState?.note_updated_at ?? null,
+          workspace_id: workspaceId,
+        });
       }
     },
     async get_task() {
@@ -228,17 +353,8 @@ export default {
         this.$emit("close");
         return;
       }
-      const ref = this.$route.params.ref.split("~").join("/");
-      if (!ref) {
-        new WarningToast("No task specified", 1500);
-        this.$emit("close");
-        return;
-      } else if (ref.split("/").length != 3) {
-        new WarningToast("Invalid task specified", 1500);
-        this.$emit("close");
-        return;
-      }
-      // get task from store
+      const ref = this.$route.params.ref;
+      // get task from store (dual-read accepts classId~taskId and email-prefixed forms)
       this.$store
         .task_from_ref(ref)
         .then((task) => {
@@ -266,8 +382,5 @@ export default {
 .loading_icon {
   max-height: 150px;
   min-width: 100%;
-}
-.class_name {
-  line-height: 1em;
 }
 </style>

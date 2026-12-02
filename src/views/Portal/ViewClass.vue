@@ -12,7 +12,7 @@
             <span class="styled_line__value">
               <a
                 class="class_name button_pointer_text"
-                :href="`/view/${this.$route.params.ref}`"
+                :href="`/view/${share_ref}`"
                 @click="$event.preventDefault()"
                 :style="{
                   '--color-class': class_obj.color,
@@ -109,11 +109,13 @@
  * @emits {Function} close - An event emitted when the modal is closed.
  */
 
-import { WarningToast, ErrorToast, SuccessToast } from "@svonk/util";
+import { WarningToast, ErrorToast } from "@svonk/util";
 import smoothReflow from "vue-smooth-reflow";
 import showdown from "showdown";
 import "@/assets/style/markdown.css";
 import ExamCard from "@/components/Portal/ExamCard.vue";
+import { shareUrl } from "@/common/share";
+import { shortShareRef } from "@/common/paths";
 let converter = new showdown.Converter();
 export default {
   name: "ViewClassView",
@@ -136,22 +138,21 @@ export default {
     text() {
       return this.class_obj?.description && converter.makeHtml(this.class_obj?.description);
     },
+    share_ref() {
+      const id = this.class_obj?._class_id;
+      return id ? shortShareRef(id) : this.$route.params.ref;
+    },
     joinable() {
-      return (
-        this.$store.user &&
-        this.class_obj &&
-        // and not already joined
-        !this.$store?.active_doc?.classes?.includes(this.$store.ref_to_path(this.$route.params.ref))
+      if (!this.$store.user || !this.class_obj) return false;
+      const enrolled = this.$store?.active_doc?.classes || [];
+      const legacy = this.class_obj.ref;
+      const classId = this.class_obj._class_id;
+      return !enrolled.some(
+        (p) => p === legacy || (classId && (p === classId || p.endsWith("/" + classId)))
       );
     },
     editable() {
-      return (
-        this.$store.is_teacher &&
-        this.$store.user &&
-        this.class_obj &&
-        this.$route.params.ref &&
-        this.$route.params.ref.split("~")[0] == this.$store.active_doc.email.replace(this.$store.ORG_DOMAIN, "")
-      );
+      return !!(this.$store.user && this.$store.can_manage_class(this.class_obj));
     },
   },
   mounted() {
@@ -169,28 +170,20 @@ export default {
   methods: {
     /** Shares the class link with the native share function, or to the clipboard if sharing is not supported */
     async share_class() {
-      let url = new URL(`https://${this.$env.VUE_APP_BRAND_DOMAIN__VIEWCLASS}/` + this.$route.params.ref);
-      if (navigator.share) {
-        navigator
-          .share({
-            title: this.class_obj.name,
-            text: `Check out ${this.class_obj.name || "this class"} on ${this.$env.VUE_APP_BRAND_NAME_SHORT}!`,
-            url: url.href,
-          })
-          .then(() => new SuccessToast("Opened share dialog", 1000))
-          .catch((err) => this.$status.error("🔥 Error sharing", err));
-      } else if (navigator.clipboard) {
-        navigator.clipboard.writeText(url.href);
-        new WarningToast("Sharing not supported, copied link to clipboard", 2000);
-      } else {
-        new WarningToast("Sharing and copying not supported, sorry", 2000);
-      }
+      let url = new URL(`https://${this.$env.VUE_APP_BRAND_DOMAIN__VIEWCLASS}/` + this.share_ref);
+      return shareUrl({
+        title: this.class_obj.name,
+        text: `Check out ${this.class_obj.name || "this class"} on ${this.$env.VUE_APP_BRAND_NAME_SHORT}!`,
+        url: url.href,
+        status: this.$status,
+        shareErrorMessage: "🔥 Error sharing",
+      });
     },
     edit_class() {
       this.$router.push({
         name: "editclass",
         params: {
-          ref: this.$route?.params?.ref,
+          ref: this.share_ref,
         },
         query: this.$route.query,
       });
@@ -199,7 +192,7 @@ export default {
       this.$router.push({
         name: "refclass",
         params: {
-          ref: this.$route?.params?.ref,
+          ref: this.share_ref,
         },
         query: this.$route.query,
       });
@@ -208,7 +201,7 @@ export default {
       this.$router.push({
         name: "leave",
         params: {
-          ref: this.$route?.params?.ref,
+          ref: this.share_ref,
         },
         query: this.$route.query,
       });
@@ -218,8 +211,9 @@ export default {
         return;
       }
       this.loading_upcoming = true;
+      const ref = this.class_obj?.ref || this.$route.params.ref;
       this.$store
-        .upcoming_from_ref(this.$route.params.ref.split("~").join("/"), this.class_obj)
+        .upcoming_from_ref(ref, this.class_obj)
         .then((upcoming) => {
           this.upcoming = upcoming;
           this.loading_upcoming = false;
@@ -237,17 +231,8 @@ export default {
         this.$emit("close");
         return;
       }
-      const ref = this.$route.params.ref.split("~").join("/");
-      if (!ref) {
-        new WarningToast("No class specified", 1500);
-        this.$emit("close");
-        return;
-      } else if (ref.split("/").length != 2) {
-        new WarningToast("Invalid class specified", 1500);
-        this.$emit("close");
-        return;
-      }
-      // get class from store
+      const ref = this.$route.params.ref;
+      // get class from store (dual-read accepts classId, email/classId, local~classId)
       this.$store
         .class_from_ref(ref)
         .then((class_obj) => {

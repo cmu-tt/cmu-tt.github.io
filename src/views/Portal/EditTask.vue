@@ -4,7 +4,7 @@
       <Modal
         class="confirm_modal router_center_view"
         :can_continue="true"
-        title="Archive Tasks"
+        :title="archiveConfirmTitle"
         :html="archiveConfirmHtml"
         :continue_action="() => confirmArchiveSeries()"
         :skippable="true"
@@ -39,73 +39,40 @@
           >
         </div>
         <div class="inputs_row">
-          <input v-if="!is_note" v-model="task.name" class="styled_input" type="text" :placeholder="type_full + ' Name'" :disabled="is_note" enterkeyhint="next" @keydown.enter="$refs.date.focus()" />
-          <input
-            ref="date"
-            type="date"
-            class="styled_input input_task__date"
-            v-model="task.date"
-            :style="{ maxWidth: is_note ? '100%' : null }"
-            enterkeyhint="next"
-            @keydown.enter="$refs.description.focus()"
+          <TaskFields
+            v-model:name="task.name"
+            v-model:date="task.date"
+            v-model:description="task.description"
+            :type-full="type_full"
+            :is-note="is_note"
           />
           <div class="flex-break"></div>
-          <textarea
-            ref="description"
-            v-model="task.description"
-            class="styled_input styled_textarea task_description"
-            type="text"
-            :placeholder="type_full + (is_note ? ' Contents' : ' Description (Optional)')"
-          >
-          </textarea>
-          <div class="flex-break"></div>
-          <div class="styled_input styled_links_box">
-            <div class="styled_links_display">
-              <span v-if="!task.links || !task.links.length" class="placeholder">{{ type_full }} Links (Optional)</span>
-              <div v-else class="styled_line_links">
-                <a class="styled_line_links__link styled_line_links__remove" target="_blank" v-for="link in task.links" :key="link.path" @click="remove_link(link)">{{ link.text }}</a>
-              </div>
-            </div>
-            <hr class="styled_links_separator" />
-            <div
-              class="styled_links_add"
-              @keydown.enter="
-                $event.preventDefault();
-                add_newlink();
-              "
-              enterkeyhint="done"
-            >
-              <input class="styled_links_add__path" type="url" v-model="newlink.path" @blur="fix_newlink_path" placeholder="Link URL (http://example.com)" enterkeyhint="done" />
-              <div class="magic_wrapper styled_links_add__sized">
-                <input class="styled_links_add__text" type="text" v-model="newlink.text" placeholder="Link Text (what students see)" enterkeyhint="done" />
-                <div
-                  class="magic magic_in styled_magic alt_bg click-action"
-                  :class="{ magic_out: !path_ready, loading_bg: loading_text }"
-                  :disabled="!path_ready || loading_text"
-                  @click="magic_text"
-                  title="Auto-generate link text"
-                ></div>
-              </div>
-              <button class="styled_links_add__action" @click="add_newlink" :disabled="newlink_not_ready">Add</button>
-            </div>
-          </div>
+          <LinkEditor
+            ref="linkEditor"
+            :links="task.links || []"
+            :type-full="type_full"
+            mode="edit"
+            @update:links="task.links = $event"
+          />
         </div>
       </div>
       <img alt="Loading Icon" class="loading_icon" v-else />
     </div>
-    <div v-if="task.repetition_group_id" class="warning_text overlay_contents_text">Save changes to this {{ task.type || "task" }} series to</div>
+    <div v-if="task.repetition_group_id" class="warning_text overlay_contents_text">
+      Choose what save or archive will affect in this {{ task.type || "task" }} series
+    </div>
     <div v-if="task.repetition_group_id" class="overlay_contents_text repetition_warning bottom_actions">
       <span class="flex_spacer" style="display: none"></span>
-      <button class="scope_button secondary_styled" :class="{ selected: edit_scope == 'this' }" @click="edit_scope = 'this'">This Task</button>
-      <button class="scope_button secondary_styled" :class="{ selected: edit_scope == 'future' }" @click="edit_scope = 'future'">This & Future</button>
-      <button class="scope_button secondary_styled" :class="{ selected: edit_scope == 'all' }" @click="edit_scope = 'all'">All Tasks</button>
+      <button class="scope_button secondary_styled" :class="{ selected: edit_scope == 'this' }" @click="edit_scope = 'this'">This one</button>
+      <button class="scope_button secondary_styled" :class="{ selected: edit_scope == 'future' }" @click="edit_scope = 'future'">This and future</button>
+      <button class="scope_button secondary_styled" :class="{ selected: edit_scope == 'all' }" @click="edit_scope = 'all'">Whole series</button>
     </div>
     <div class="bottom_actions">
       <button class="close_action click_escape" @click="$emit('close')">Cancel</button>
       <div class="flex_spacer"></div>
-      <button class="archive_action primary_styled" :class="{ loading_bg: loading }" @click="archive_task" :disabled="!ready || loading">Archive{{ scope_text }}</button>
+      <button class="archive_action primary_styled" :class="{ loading_bg: loading }" @click="archive_task" :disabled="!ready || loading">{{ archive_button_text }}</button>
       <button class="continue_action click_ctrlenter" :class="{ loading_bg: loading }" @click="try_submit" :disabled="not_submittable">
-        Save{{ scope_text }} {{ task.type || "task" }}{{ scope_text ? "s" : "" }}
+        {{ save_button_text }}
       </button>
     </div>
   </div>
@@ -113,20 +80,22 @@
 
 <script>
 /**
- * Creates a new task for the teacher's selected class(es).
+ * Edits an existing task for the teacher's class.
  *
- * @module CreateTaskView
- * @description Modal that allows teacher's to create a new task for their classes.
- * @param {string} tasktype - The type of task to create (task, project, test, etc.) Provided by the router.
+ * @module EditTaskView
+ * @description Modal that allows teachers to edit a task, including series scope for repeating tasks.
  * @requires module:store/MainStore
- * @emits {Function} close - An event emitted when the task is created or the modal is closed.
+ * @emits {Function} close - An event emitted when the task is updated or the modal is closed.
  */
 
 import { compatDateObj } from "@/common";
-import { ErrorToast, WarningToast, SuccessToast } from "@svonk/util";
+import { isValidTaskRouteRef } from "@/common/paths";
+import { ErrorToast, WarningToast } from "@svonk/util";
 import smoothReflow from "vue-smooth-reflow";
 import OverlayWrapper from "@/components/Modal/OverlayWrapper.vue";
 import Modal from "@/components/Modal/Modal.vue";
+import TaskFields from "@/components/Portal/TaskFields.vue";
+import LinkEditor from "@/components/Portal/LinkEditor.vue";
 
 export default {
   name: "EditTaskView",
@@ -135,19 +104,15 @@ export default {
   components: {
     OverlayWrapper,
     Modal,
+    TaskFields,
+    LinkEditor,
   },
   data() {
     return {
       task: {},
       original: {},
-      newlink: {
-        text: "",
-        path: "",
-      },
       ready: false,
       loading: true,
-      loading_text: false,
-      loaded_text: false,
       edit_scope: "this",
       showArchiveConfirm: false,
     };
@@ -169,10 +134,6 @@ export default {
     },
     type_full() {
       return this.$magic?.type_full(this.task.type) || "Task";
-    },
-    newlink_not_ready() {
-      // check if path and text, and also that path is a valid url
-      return !this.newlink.path || !this.newlink.text || !this.newlink.path.startsWith("http");
     },
     class_obj() {
       let classes = this.$store?.classes;
@@ -197,30 +158,50 @@ export default {
         day: "numeric",
       });
     },
-    path_ready() {
-      return !this.loaded_text && this.newlink.path && this.newlink_not_ready && this.newlink.path.startsWith("https://");
+    save_button_text() {
+      const type = this.task.type || "task";
+      if (!this.task.repetition_group_id || this.edit_scope === "this") return `Save ${type}`;
+      if (this.edit_scope === "future") return `Save this and future ${type}s`;
+      return `Save whole series`;
     },
-    scope_text() {
-      if (!this.task.repetition_group_id || this.edit_scope === "this") {
-        return "";
-      }
-      return this.edit_scope === "future" ? " future" : " all";
+    archive_button_text() {
+      if (!this.task.repetition_group_id || this.edit_scope === "this") return "Archive";
+      if (this.edit_scope === "future") return "Archive this and future";
+      return "Archive whole series";
+    },
+    archiveConfirmTitle() {
+      if (this.edit_scope === "this") return "Archive this task";
+      if (this.edit_scope === "future") return "Archive this and future";
+      return "Archive whole series";
     },
     archiveConfirmHtml() {
-      const scopeText = this.edit_scope === "future" ? "this and all future tasks in the series" : "all tasks in this series";
+      let scopeText;
+      if (this.edit_scope === "this") {
+        scopeText = "this task only (other tasks in the series stay)";
+      } else if (this.edit_scope === "future") {
+        scopeText = "this and all future tasks in the series";
+      } else {
+        scopeText = "the whole series (every task in the series)";
+      }
       return `<div class="overlay_contents_text">Are you sure you want to archive ${scopeText}?<br><br>This action cannot be undone.</div>`;
     },
-  },
-  watch: {
-    "newlink.path"(new_path, old_path) {
-      if (new_path != old_path) {
-        this.loaded_text = false;
-      }
+    /** Original instance date for callable identity / future cutoff (not an edited date). */
+    series_task_date() {
+      const d = this.original?.date ?? this.task?.date;
+      return typeof d === "string" ? d.split("T")[0] : d;
     },
-    "newlink.text"(new_text, old_text) {
-      if (new_text != old_text) {
-        this.loaded_text = false;
-      }
+    class_obj_for_task() {
+      if (this.task?._class) return this.task._class;
+      const classId = this.original?.class_id || this.task?.class_id;
+      if (!classId || !this.$store.classes) return null;
+      return (
+        this.$store.classes.find(
+          (c) =>
+            c.id === classId ||
+            c._class_id === classId ||
+            (typeof c.id === "string" && c.id.endsWith("/" + classId))
+        ) || null
+      );
     },
   },
   methods: {
@@ -233,30 +214,34 @@ export default {
         new WarningToast("Please fill out all required fields", 1000);
       }
     },
-    add_newlink() {
-      if (!this.task.links) this.task.links = [];
-      // add protocol if missing
-      this.newlink.path = new URL(this.newlink.path).href;
-      this.task.links.push(this.newlink);
-      this.task.links = [...new Set(this.task.links)];
-      this.newlink = {
-        text: "",
-        path: "",
-      };
+    task_updates() {
+      const excluded = new Set(["ref", "id", "_class", "class_obj", "class_id", "color"]);
+      const updates = {};
+      for (const key of Object.keys(this.task)) {
+        if (excluded.has(key)) continue;
+        if (JSON.stringify(this.task[key]) !== JSON.stringify(this.original[key])) {
+          updates[key] = this.task[key];
+        }
+      }
+      return updates;
     },
     async update_task() {
-      if (!this.newlink_not_ready) {
+      if (!this.$refs.linkEditor?.newlink_not_ready) {
         new WarningToast("Don't forget to to click the 'Add' button to add your link!", 2000);
         return;
       }
       this.loading = true;
 
-      let action;
-      if (this.edit_scope === "this") {
-        action = this.$store.update_task(this.task.ref, this.task);
-      } else {
-        action = this.$store.update_repeating_task(this.task.repetition_group_id, this.task, this.edit_scope, this.task.ref, this.task.date);
-      }
+      // Series instances always use updateRepeatingTask (including scope "this" so date changes go through the callable).
+      const action = this.task.repetition_group_id
+        ? this.$store.update_repeating_task(
+            this.task.repetition_group_id,
+            this.task_updates(),
+            this.edit_scope,
+            this.task.ref,
+            this.series_task_date
+          )
+        : this.$store.update_task(this.task.ref, this.task);
 
       action
         .then(() => {
@@ -277,7 +262,8 @@ export default {
         });
     },
     archive_task() {
-      if (this.edit_scope !== "this" && this.task.repetition_group_id) {
+      if (this.task.repetition_group_id) {
+        // All series scopes (including "this") use deleteRepeatingTask after confirm.
         this.showArchiveConfirm = true;
         return;
       }
@@ -297,7 +283,7 @@ export default {
       this.showArchiveConfirm = false;
       this.loading = true;
       this.$store
-        .delete_repeating_task(this.task.repetition_group_id, this.edit_scope, this.task.ref, this.task.date)
+        .delete_repeating_task(this.task.repetition_group_id, this.edit_scope, this.task.ref, this.series_task_date)
         .then(() => {
           this.$emit("close");
         })
@@ -307,15 +293,19 @@ export default {
         });
     },
     async get_task() {
-      // get task ref from route params
-      const ref = this.$route.params.ref.split("~").join("/");
-      if (!ref) {
+      // get task ref from route params (canonical flat form is classId~taskId)
+      const raw = this.$route.params.ref;
+      if (!raw) {
         new WarningToast("No task specified", 1500);
         this.$emit("close");
-      } else if (ref.split("/").length < 3) {
+        return;
+      }
+      if (!isValidTaskRouteRef(raw)) {
         new WarningToast("Invalid task specified", 1500);
         this.$emit("close");
+        return;
       }
+      const ref = String(raw).split("~").join("/");
       // get task from store
       this.$store
         .task_from_ref(ref)
@@ -328,6 +318,11 @@ export default {
             this.task = task;
             // set original to be unconnected copy of task
             this.original = JSON.parse(JSON.stringify(task));
+            if (!this.$store.can_manage_class(task._class || this.class_obj_for_task)) {
+              new WarningToast("You are not a teacher of this class", 2000);
+              this.$emit("close");
+              return;
+            }
             this.ready = true;
             this.loading = false;
           }
@@ -336,45 +331,6 @@ export default {
           new ErrorToast("Error getting task", err, 1500);
           this.$status.error("⚠ Error getting task", err);
           this.$emit("close");
-        });
-    },
-    remove_link(link) {
-      this.task.links = this.task.links.filter((l) => l.path !== link.path);
-      this.newlink = link;
-    },
-    fix_newlink_path() {
-      if (this.newlink.path && this.newlink.path.includes(".")) {
-        try {
-          this.newlink.path = new URL(this.newlink.path).href;
-        } catch (err) {
-          // add protocol if missing
-          this.newlink.path = "https://" + this.newlink.path;
-          this.fix_newlink_path();
-        }
-      }
-    },
-    async magic_text() {
-      if (!this.path_ready || this.newlink.text) return;
-      this.loading_text = true;
-      this.$magic
-        .text(this.newlink.path)
-        .then((text) => {
-          if (text) {
-            new SuccessToast(`Generated link text '${text}'`, 1500);
-            this.$status.log("🔗 Generated link text:", text);
-            this.newlink.text = text;
-          } else {
-            new WarningToast("Couldn't reasonably infer link text", 2000);
-            this.$status.warn("📃 Couldn't generate link text");
-          }
-          this.loaded_text = true;
-          this.loading_text = false;
-        })
-        .catch((err) => {
-          new ErrorToast("Couldn't generate link text", err, 3000);
-          this.$status.error("⚠ Failed link text generation:", err);
-          this.loaded_text = false;
-          this.loading_text = false;
         });
     },
   },
@@ -398,17 +354,8 @@ export default {
   user-select: none;
   cursor: pointer;
 }
-.input_task__date {
-  max-width: 150px;
-}
 .inputs_row {
   flex-flow: row wrap;
-}
-.input_task__date {
-  margin-right: 0;
-}
-.styled_input.input_task__date {
-  margin-right: 0;
 }
 select.type_dropdown {
   padding: 5px;
